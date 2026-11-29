@@ -1930,6 +1930,14 @@ config SECCOMP
 	  and the task is only allowed to execute a few safe syscalls
 	  defined by each seccomp mode.
 
+config SECCOMP_FILTER
+	bool "Enable seccomp filter support"
+	depends on SECCOMP && NET
+	---help---
+	  Say Y here to support seccomp filters installed with
+	  prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ...), which is how
+	  Android sandboxes app processes by syscall number and arguments.
+
 config CC_STACKPROTECTOR
 	bool "Enable -fstack-protector buffer overflow detection (EXPERIMENTAL)"
 	depends on EXPERIMENTAL

@@ -30,6 +30,9 @@
 #include <linux/mm.h>
 #include <linux/export.h>
 #include <linux/swap.h>
+#include <linux/fcntl.h>
+#include <linux/memfd.h>
+#include <linux/syscalls.h>
 
 static struct vfsmount *shm_mnt;
 
@@ -2615,6 +2618,52 @@ put_memory:
 	return ERR_PTR(error);
 }
 EXPORT_SYMBOL_GPL(shmem_file_setup);
+
+/*
+ * memfd_create(2) backport: an anonymous tmpfs file identified by a name in
+ * /proc/<pid>/maps. This kernel's tmpfs predates shmem sealing, so
+ * MFD_ALLOW_SEALING is accepted but F_ADD_SEALS will fail on the result.
+ */
+SYSCALL_DEFINE2(memfd_create, const char __user *, uname, unsigned int, flags)
+{
+	struct file *file;
+	char *name;
+	int fd, len;
+
+	if (flags & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING))
+		return -EINVAL;
+
+	len = strnlen_user(uname, MFD_NAME_MAX_LEN + 1);
+	if (len <= 0)
+		return -EFAULT;
+	if (len > MFD_NAME_MAX_LEN)
+		return -EINVAL;
+
+	name = kmalloc(len, GFP_KERNEL);
+	if (!name)
+		return -ENOMEM;
+	if (copy_from_user(name, uname, len)) {
+		kfree(name);
+		return -EFAULT;
+	}
+	name[len - 1] = '\0';
+
+	fd = get_unused_fd_flags(flags & MFD_CLOEXEC ? O_CLOEXEC : 0);
+	if (fd < 0) {
+		kfree(name);
+		return fd;
+	}
+
+	file = shmem_file_setup(name, 0, VM_NORESERVE);
+	kfree(name);
+	if (IS_ERR(file)) {
+		put_unused_fd(fd);
+		return PTR_ERR(file);
+	}
+
+	fd_install(fd, file);
+	return fd;
+}
 
 void shmem_set_file(struct vm_area_struct *vma, struct file *file)
 {

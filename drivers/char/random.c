@@ -1087,6 +1087,41 @@ urandom_read(struct file *file, char __user *buf, size_t nbytes, loff_t *ppos)
 	return extract_entropy_user(&nonblocking_pool, buf, nbytes);
 }
 
+#include <linux/syscalls.h>
+
+/* Flags for getrandom(2), as defined by the syscall ABI. */
+#define GRND_NONBLOCK	0x0001
+#define GRND_RANDOM	0x0002
+
+/*
+ * Backport of the 3.17 getrandom(2) syscall on top of this kernel's
+ * blocking/nonblocking pools. Android's bionic uses it for arc4random
+ * and falls back to /dev/urandom when the syscall is missing.
+ */
+SYSCALL_DEFINE3(getrandom, char __user *, buf, size_t, count,
+		unsigned int, flags)
+{
+	if (flags & ~(GRND_NONBLOCK | GRND_RANDOM))
+		return -EINVAL;
+
+	if (count > INT_MAX)
+		count = INT_MAX;
+
+	if (!(flags & GRND_NONBLOCK)) {
+		int ret = wait_event_interruptible(random_read_wait,
+			input_pool.entropy_count >=
+			random_read_wakeup_thresh);
+
+		if (ret)
+			return ret;
+	}
+
+	if (flags & GRND_RANDOM)
+		return extract_entropy_user(&blocking_pool, buf, count);
+
+	return extract_entropy_user(&nonblocking_pool, buf, count);
+}
+
 static unsigned int
 random_poll(struct file *file, poll_table * wait)
 {
