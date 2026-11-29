@@ -392,7 +392,7 @@
 		CALL(sys_ni_syscall)		/* sched_setattr */
 		CALL(sys_ni_syscall)		/* sched_getattr */
 		CALL(sys_ni_syscall)		/* renameat2 */
-/* 383 */	CALL(sys_ni_syscall)		/* seccomp, wired up later */
+/* 383 */	CALL(sys_seccomp)
 		CALL(sys_getrandom)
 		CALL(sys_memfd_create)
 #ifndef syscalls_counted
