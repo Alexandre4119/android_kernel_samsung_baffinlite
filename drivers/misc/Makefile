@@ -108,3 +108,4 @@ ccflags-$(CONFIG_SENSORS_BMA2XX_ENABLE_INT1)   += -DBMA2XX_ENABLE_INT1
 ccflags-$(CONFIG_SENSORS_BMA2XX_ENABLE_INT2)   += -DBMA2XX_ENABLE_INT2
 obj-$(CONFIG_CHECK_SIMSLOT_COUNT) +=sim_slot.o
 ccflags-y += -I$(srctree)/drivers/misc
+obj-$(CONFIG_UID_CPUTIME)	+= uid_cputime.o

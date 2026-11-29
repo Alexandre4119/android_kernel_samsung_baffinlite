@@ -975,4 +975,10 @@ source "drivers/misc/altera-stapl/Kconfig"
 source "drivers/misc/btport/Kconfig"
 source "drivers/misc/emmc_rpmb/Kconfig"
 source "drivers/misc/bmc150/Kconfig"
+config UID_CPUTIME
+	tristate "Per-UID cpu time statistics"
+	depends on PROFILING
+	help
+	  Per UID based cpu time statistics exported to /proc/uid_cputime
+
 endmenu
