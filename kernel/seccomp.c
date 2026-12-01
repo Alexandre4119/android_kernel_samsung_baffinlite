@@ -391,7 +391,15 @@ static struct seccomp_filter *seccomp_prepare_filter(struct sock_fprog *fprog)
 	 * This avoids scenarios where unprivileged tasks can affect the
 	 * behavior of privileged children.
 	 */
-	if (
+	/*
+	 * Installing a seccomp filter requires CAP_SYS_ADMIN in the task's
+	 * namespace, or that the task is running with no_new_privs.  The
+	 * no_new_privs case arrived upstream in 3.5 and is what
+	 * minijail relies on in Android 9; without it logd, media.codec,
+	 * mediaextractor and the OMX service all fail to sandbox
+	 * themselves and exit.
+	 */
+	if (!current->no_new_privs &&
 	    security_capable_noaudit(current_cred(), current_user_ns(),
 				     CAP_SYS_ADMIN) != 0)
 		return ERR_PTR(-EACCES);
