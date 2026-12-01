@@ -38,6 +38,16 @@
 
 #include "internal.h"
 
+/*
+ * Address space randomisation tunables, exposed as
+ * /proc/sys/vm/mmap_rnd_bits.  Backport of the upstream ARCH_MMAP_RND_BITS
+ * support (d07e22597d1d, e0c25d958f78); Android 9's init refuses to run on
+ * a kernel that does not provide this tunable.
+ */
+int mmap_rnd_bits_min = 8;
+int mmap_rnd_bits_max = 16;
+int mmap_rnd_bits = 8;
+
 #ifndef arch_mmap_check
 #define arch_mmap_check(addr, len, flags)	(0)
 #endif

@@ -1400,6 +1400,11 @@ extern int install_special_mapping(struct mm_struct *mm,
 				   unsigned long addr, unsigned long len,
 				   unsigned long flags, struct page **pages);
 
+/* mm/mmap.c address space randomisation tunables */
+extern int mmap_rnd_bits;
+extern int mmap_rnd_bits_min;
+extern int mmap_rnd_bits_max;
+
 extern unsigned long get_unmapped_area(struct file *, unsigned long, unsigned long, unsigned long, unsigned long);
 
 extern unsigned long mmap_region(struct file *file, unsigned long addr,
