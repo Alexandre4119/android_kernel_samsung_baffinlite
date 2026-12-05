@@ -346,7 +346,10 @@ source "drivers/net/hyperv/Kconfig"
 
 config BRCM_NETCONSOLE
         tristate "Broadcom Network console logging support (EXPERIMENTAL)"
-        depends on EXPERIMENTAL && (USB_ETH_RNDIS || USB_G_ANDROID)
+        # baffinlite: no longer tied to the Android/ether gadget - brcm_klogging
+        # is referenced unconditionally by bcm_iovmm, and this ROM uses
+        # FunctionFS instead of CONFIG_USB_G_ANDROID for adb.
+        depends on EXPERIMENTAL
         ---help---
         If you want to log kernel messages over the network, enable this.
         See <file:Documentation/networking/netconsole.txt> for details.
