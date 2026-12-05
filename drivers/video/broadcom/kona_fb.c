@@ -257,6 +257,12 @@ static int kona_fb_check_var(struct fb_var_screeninfo *var,
 {
 	konafb_debug("kona %s\n", __func__);
 
+	/* Single-buffer experiment: the composer must not be able to ask for a
+	 * second buffer that pan_display will never push. Only valid while the
+	 * panel is unrotated; the rotated branch below has its own bounds. */
+	if (!(var->rotate & 1) && var->yres_virtual > info->var.yres)
+		var->yres_virtual = info->var.yres;
+
 	if ((var->rotate & 1) != (info->var.rotate & 1)) {
 		if ((var->xres != info->var.yres) ||
 		    (var->yres != info->var.xres) ||
@@ -645,6 +651,107 @@ static void kona_display_done_cb(int status)
 	complete(&g_kona_fb->prev_buf_done_sem);
 }
 
+
+/* --- diagnostic: is the region we push already drawn, or only cleared? --- */
+static struct delayed_work fb_late_sample;
+static void *fb_late_base;
+static unsigned int fb_late_id;
+static unsigned long fb_suspect_last;
+static unsigned long fb_late_last;
+static unsigned int fb_push_total, fb_push_yoff;
+static u32 fb_late_l, fb_late_t, fb_late_r, fb_late_b;
+
+static void fb_black_stats(struct fb_info *info, void *base,
+			   u32 l, u32 t, u32 r, u32 b, u32 *pct, u32 *nz)
+{
+	u32 stride, total = 0, black = 0, y, x;
+
+	*pct = 0;
+	*nz = 0;
+	if (!base)
+		return;
+	stride = info->fix.line_length;
+	if (r >= info->var.xres)
+		r = info->var.xres - 1;
+	if (b >= info->var.yres)
+		b = info->var.yres - 1;
+	for (y = t; y <= b; y += 16) {
+		u8 *row = (u8 *)base + y * stride;
+		for (x = l; x <= r; x += 16) {
+			u32 px = *(u32 *)(row + x * 4);	/* xRGB8888 */
+			total++;
+			if ((px & 0x00ffffff) == 0)
+				black++;
+		}
+	}
+	if (total) {
+		*pct = (black * 100) / total;
+		*nz = total - black;
+	}
+}
+
+static void fb_late_sample_fn(struct work_struct *work)
+{
+	u32 pct = 0, nz = 0;
+
+	if (!g_kona_fb)
+		return;
+	fb_black_stats(&g_kona_fb->fb, fb_late_base, fb_late_l, fb_late_t,
+		       fb_late_r, fb_late_b, &pct, &nz);
+	pr_info("FBSAMPLE late id=%u nz=%u blackpct=%u\n", fb_late_id, nz, pct);
+}
+
+	/* Sample the region we are about to push and report the pushes that look
+	 * wrong. The 40 ms re-sample runs on a timer regardless of the first
+	 * sample: content that looks fine here but black when the DMA reads it is
+	 * precisely the case this probe exists for. */
+static void fb_probe_push(struct fb_info *info, struct fb_var_screeninfo *var,
+			  void *base, DISPDRV_WIN_t *region)
+	{
+		u32 l = 0, t = 0, r = info->var.xres - 1, b = info->var.yres - 1;
+		u32 pct0 = 0, nz0 = 0, pct1 = 0, nz1 = 0;
+
+		if (region) {
+			l = region->l;
+			t = region->t;
+			r = region->r;
+			b = region->b;
+		}
+		fb_black_stats(info, base, l, t, r, b, &pct0, &nz0);
+		/* Drain the write-combined framebuffer before the DSI DMA reads it. */
+		wmb();
+		fb_black_stats(info, base, l, t, r, b, &pct1, &nz1);
+
+		fb_push_total++;
+		if (var->yoffset)
+			fb_push_yoff++;
+		if ((fb_push_total % 100) == 0)
+			pr_info("FBSAMPLE stats pushes=%u nonzero_yoffset=%u\n",
+				fb_push_total, fb_push_yoff);
+
+		if ((pct1 >= 90 || pct0 != pct1) &&
+		    (jiffies - fb_suspect_last > HZ / 10)) {
+			fb_suspect_last = jiffies;
+			pr_info("FBSAMPLE suspect id=%u comm=%s partial=%d region=%u,%u-%u,%u before=%u%%(%u) after=%u%%(%u) yres_virtual=%u yoffset=%u\n",
+				fb_push_total, current->comm, region ? 1 : 0, l, t, r, b,
+				pct0, nz0, pct1, nz1,
+				var->yres_virtual, var->yoffset);
+		}
+
+		if (jiffies - fb_late_last > HZ / 4 &&
+		    !delayed_work_pending(&fb_late_sample)) {
+			fb_late_last = jiffies;
+			fb_late_id = fb_push_total;
+			fb_late_base = base;
+			fb_late_l = l;
+			fb_late_t = t;
+			fb_late_r = r;
+			fb_late_b = b;
+			schedule_delayed_work(&fb_late_sample,
+					      msecs_to_jiffies(40));
+		}
+	}
+
 static int kona_fb_pan_display(struct fb_var_screeninfo *var,
 			       struct fb_info *info)
 {
@@ -655,8 +762,10 @@ static int kona_fb_pan_display(struct fb_var_screeninfo *var,
 	void *dst;
 #endif
 	DISPDRV_WIN_t region, *p_region;
+	u8 *fb_dst;
 
-	buff_idx = var->yoffset ? 1 : 0;
+	/* single buffer: always the one userspace was given */
+	buff_idx = 0;
 
 	konafb_debug("kona %s with buff_idx =%d\n", __func__, buff_idx);
 
@@ -717,6 +826,11 @@ static int kona_fb_pan_display(struct fb_var_screeninfo *var,
 					__func__, __LINE__);
 		kona_clock_start(fb);
 		}
+		/* Sample the CPU mapping the composer drew into, drain it, then let
+		 * the probe report whether the DSI DMA will read a finished frame. */
+		fb_dst = (u8 *)fb->fb.screen_base +
+		    (buff_idx * info->fix.line_length * info->var.yres);
+		fb_probe_push(info, var, fb_dst, p_region);
 		ret =
 		    fb->display_ops->update(fb->display_hdl,
 					buff_idx ? fb->buff1 : fb->buff0,
@@ -1533,6 +1647,7 @@ static int __ref kona_fb_probe(struct platform_device *pdev)
 	atomic_set(&fb->force_update, 0);
 	init_completion(&fb->prev_buf_done_sem);
 	init_completion(&vsync_event);
+	INIT_DELAYED_WORK(&fb_late_sample, fb_late_sample_fn);
 	complete(&fb->prev_buf_done_sem);
 	atomic_set(&fb->is_graphics_started, 0);
 
@@ -1641,7 +1756,8 @@ static int __ref kona_fb_probe(struct platform_device *pdev)
 	fb->fb.var.xres = width;
 	fb->fb.var.yres = height;
 	fb->fb.var.xres_virtual = width;
-	fb->fb.var.yres_virtual = height * 2;
+	/* single buffer: the HWC1 blob and the pan index cannot disagree */
+	fb->fb.var.yres_virtual = height;
 	fb->fb.var.bits_per_pixel = fb->display_info->Bpp << 3;
 	fb->fb.var.activate = FB_ACTIVATE_NOW;
 	fb->fb.var.height = fb->display_info->phys_height;
@@ -2098,7 +2214,7 @@ void kona_fb_esd_hw_reset(void)
 	/* memset(fb->fb.screen_base, 0, framesize); */
 	kona_clock_start(g_kona_fb);
 	fb->display_ops->update(fb->display_hdl,
-			fb->fb.var.yoffset ? fb->buff1 : fb->buff0,
+			fb->buff0,
 			NULL,
 			NULL);
 
